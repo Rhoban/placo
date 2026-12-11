@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.10)
 project(placo)
 
+option(PLACO_BUILD_PYTHON "Build the Python bindings (placo module, stubs and placo_utils)" ON)
+
 find_package(Threads)
 find_package(coal REQUIRED)
 
@@ -15,7 +17,6 @@ else()
   set(PLACO_TINYXML2_TARGET PkgConfig::TINYXML2)
 endif()
 
-find_package(eigenpy REQUIRED)
 find_package(jsoncpp REQUIRED)
 
 # Enable C++17
@@ -25,10 +26,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Maybe this should not be done globally but only for placo's targets
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC")
-
-if (NOT PYTHON_SITELIB)
-set(PYTHON_SITELIB "lib")
-endif()
 
 if ("${CMAKE_LIBRARY_OUTPUT_DIRECTORY}" STREQUAL "")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR})
@@ -195,7 +192,15 @@ else()
   install(FILES ${CMAKE_CURRENT_BINARY_DIR}/placoConfig.cmake DESTINATION lib/cmake/placo)
 endif()
 
+if (PLACO_BUILD_PYTHON)
 set(CMAKE_SHARED_MODULE_PREFIX "")
+
+find_package(eigenpy REQUIRED)
+
+# After eigenpy, whose CMake modules set it to the Python site-packages directory
+if (NOT PYTHON_SITELIB)
+set(PYTHON_SITELIB "lib")
+endif()
 
 find_package(Python3 REQUIRED)
 find_package(Boost COMPONENTS python REQUIRED)
@@ -255,3 +260,4 @@ endif()
 install(TARGETS placo DESTINATION ${PYTHON_SITELIB})
 install(FILES ${CMAKE_BINARY_DIR}/${PYTHON_SITELIB}/placo.pyi DESTINATION ${PYTHON_SITELIB})
 install(DIRECTORY ${CMAKE_BINARY_DIR}/${PYTHON_SITELIB}/placo_utils DESTINATION ${PYTHON_SITELIB})
+endif()
