@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.10)
 project(placo)
 
+option(PLACO_BUILD_PYTHON "Build the Python bindings (placo module, stubs and placo_utils)" ON)
+
 find_package(Threads)
 find_package(coal REQUIRED)
 
@@ -15,7 +17,6 @@ else()
   set(PLACO_TINYXML2_TARGET PkgConfig::TINYXML2)
 endif()
 
-find_package(eigenpy REQUIRED)
 find_package(jsoncpp REQUIRED)
 
 # Enable C++17
@@ -25,10 +26,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Maybe this should not be done globally but only for placo's targets
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC")
-
-if (NOT PYTHON_SITELIB)
-set(PYTHON_SITELIB "lib")
-endif()
 
 if ("${CMAKE_LIBRARY_OUTPUT_DIRECTORY}" STREQUAL "")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR})
@@ -134,13 +131,25 @@ add_library(libplaco SHARED
     ${PROTO_HDRS}  
 )
 
+add_library(placo::placo ALIAS libplaco)
+set_target_properties(libplaco PROPERTIES EXPORT_NAME placo)
+
+# The headers need C++17, which consumers of the target must also use
+target_compile_features(libplaco PUBLIC cxx_std_17)
+
 target_include_directories(libplaco PUBLIC 
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src> 
+  $<INSTALL_INTERFACE:include>
   ${PROTOBUF_INCLUDE_DIRS}
-  ${CMAKE_CURRENT_BINARY_DIR})
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>)
 
-# qpmad QP solver (header-only, vendored, see thirdparty/qpmad/README.md)
-target_include_directories(libplaco SYSTEM PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/qpmad/include>)
+# qpmad QP solver (header-only, vendored, see thirdparty/qpmad/README.md). It is installed under include/placo so
+# that it cannot overwrite another qpmad installed in the same prefix
+target_include_directories(libplaco SYSTEM PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/qpmad/include>
+  $<INSTALL_INTERFACE:include/placo/thirdparty>)
+
+# Must be kept in line with the dependencies found in cmake/placoConfig.cmake.in
 
 target_link_libraries(libplaco PUBLIC
     Eigen3::Eigen
@@ -159,7 +168,39 @@ if(TARGET rhoban_utils)
   target_link_libraries(libplaco PUBLIC rhoban_utils)
 endif ()
 
+if (APPLE)
+set_target_properties(libplaco PROPERTIES INSTALL_RPATH "@loader_path")
+else()
+set_target_properties(libplaco PROPERTIES INSTALL_RPATH "\$ORIGIN")
+endif()
+
+install(DIRECTORY src/placo DESTINATION include FILES_MATCHING PATTERN "*.h")
+install(DIRECTORY thirdparty/qpmad/include/qpmad DESTINATION include/placo/thirdparty)
+install(FILES thirdparty/qpmad/LICENSE thirdparty/qpmad/NOTICE DESTINATION include/placo/thirdparty/qpmad)
+
+# A rhoban_utils built in the same tree (e.g. a Rhoban workspace) is in no export set, so libplaco can't be exported
+# with it: the library is then installed without the CMake package
+if (TARGET rhoban_utils)
+  install(TARGETS libplaco DESTINATION lib)
+else()
+  include(CMakePackageConfigHelpers)
+
+  install(TARGETS libplaco EXPORT placoTargets DESTINATION lib)
+  install(EXPORT placoTargets NAMESPACE placo:: DESTINATION lib/cmake/placo)
+  configure_package_config_file(cmake/placoConfig.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/placoConfig.cmake
+    INSTALL_DESTINATION lib/cmake/placo)
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/placoConfig.cmake DESTINATION lib/cmake/placo)
+endif()
+
+if (PLACO_BUILD_PYTHON)
 set(CMAKE_SHARED_MODULE_PREFIX "")
+
+find_package(eigenpy REQUIRED)
+
+# After eigenpy, whose CMake modules set it to the Python site-packages directory
+if (NOT PYTHON_SITELIB)
+set(PYTHON_SITELIB "lib")
+endif()
 
 find_package(Python3 REQUIRED)
 find_package(Boost COMPONENTS python REQUIRED)
@@ -212,13 +253,11 @@ ADD_CUSTOM_TARGET(placo_utils_files ALL
 
 if (APPLE)
 set_target_properties(placo PROPERTIES INSTALL_RPATH "@loader_path/../..")
-set_target_properties(libplaco PROPERTIES INSTALL_RPATH "@loader_path")
 else()
 set_target_properties(placo PROPERTIES INSTALL_RPATH "\$ORIGIN/../..")
-set_target_properties(libplaco PROPERTIES INSTALL_RPATH "\$ORIGIN")
 endif()
 
-install(TARGETS libplaco DESTINATION lib)
 install(TARGETS placo DESTINATION ${PYTHON_SITELIB})
 install(FILES ${CMAKE_BINARY_DIR}/${PYTHON_SITELIB}/placo.pyi DESTINATION ${PYTHON_SITELIB})
 install(DIRECTORY ${CMAKE_BINARY_DIR}/${PYTHON_SITELIB}/placo_utils DESTINATION ${PYTHON_SITELIB})
+endif()
