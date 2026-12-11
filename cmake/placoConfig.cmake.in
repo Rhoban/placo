@@ -1,0 +1,21 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+# Must be kept in line with the dependencies of libplaco in CMakeLists.txt
+find_dependency(Threads)
+find_dependency(Eigen3 3 NO_MODULE)
+find_dependency(coal)
+find_dependency(jsoncpp)
+
+# tinyxml2: found the same way as when placo was built, since the exported target names that target
+if ("@PLACO_TINYXML2_TARGET@" STREQUAL "tinyxml2::tinyxml2")
+  find_dependency(tinyxml2 CONFIG)
+else()
+  find_dependency(PkgConfig)
+  pkg_check_modules(TINYXML2 REQUIRED IMPORTED_TARGET tinyxml2)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/placoTargets.cmake")
+
+check_required_components(placo)

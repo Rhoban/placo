@@ -51,3 +51,19 @@ Using built Python bindings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 You can now add the ``build/lib/python3-X/site-packages`` directory to your ``PYTHONPATH`` to use PlaCo.
+
+Using the C++ library from another CMake project
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``make install`` installs the library, its headers and a CMake package, to be used with:
+
+.. code-block:: cmake
+
+    find_package(placo REQUIRED)
+    target_link_libraries(my_target PRIVATE placo::placo)
+
+The same ``placo::placo`` target is available when PlaCo is added to a project with ``add_subdirectory``.
+
+.. admonition:: Note
+
+  When a ``rhoban_utils`` target is built in the same tree, the library is installed without the CMake package.
