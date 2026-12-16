@@ -40,6 +40,66 @@ class TestKinematicsSolver(unittest.TestCase):
         self.solver.remove_task(task)
         self.assertEqual(self.solver.tasks_count(), 0)
 
+    def test_kinetic_energy_regularization_matrix(self):
+        """
+        The squared norm of the task is the kinetic energy: A^T A = M / (2 dt^2)
+        """
+        rng = np.random.default_rng(0)
+        for model in ["quadruped", "sigmaban"]:
+            robot = placo.RobotWrapper(f"{this_dir}/{model}/robot.urdf", placo.Flags.ignore_collisions)
+            solver = placo.KinematicsSolver(robot)
+            solver.dt = 0.01
+            task = solver.add_kinetic_energy_regularization_task(1e-4)
+            for _ in range(20):
+                for name in robot.joint_names():
+                    robot.set_joint(name, rng.uniform(-0.5, 0.5))
+                robot.update_kinematics()
+                task.update()
+                M = robot.mass_matrix()
+                error = 2 * solver.dt**2 * task.A.T @ task.A - M
+                self.assertLess(np.abs(error).max(), 1e-12 * np.abs(M).max())
+
+    def solver_with_leg_inertial(self, inertial):
+        """
+        Solver with a kinetic energy regularization, the <inertial> of two moving legs of the quadruped being replaced
+        """
+        with open(f"{this_dir}/quadruped/robot.urdf") as file:
+            urdf = file.read()
+        for link in ["leg_2", "leg_4"]:
+            start = urdf.index("<inertial>", urdf.index(f'<link name="{link}"'))
+            end = urdf.index("</inertial>", start) + len("</inertial>")
+            urdf = urdf[:start] + inertial + urdf[end:]
+        robot = placo.RobotWrapper(f"{this_dir}/quadruped", placo.Flags.ignore_collisions, urdf)
+        robot.update_kinematics()
+        solver = placo.KinematicsSolver(robot)
+        solver.dt = 0.01
+        solver.mask_fbase(True)
+        solver.add_kinetic_energy_regularization_task(1e-4)
+        target = robot.get_T_world_frame("leg_3")[:3, 3] + np.array([0.01, 0.0, 0.01])
+        solver.add_position_task("leg_3", target).configure("leg_3", "soft", 1.0)
+        return robot, solver
+
+    def test_kinetic_energy_regularization_massless_links(self):
+        """
+        The mass matrix is singular when moving links have no inertia, which is supported
+        """
+        robot, solver = self.solver_with_leg_inertial("")
+        self.assertLess(np.linalg.matrix_rank(robot.mass_matrix()), robot.model.nv)
+        qd = solver.solve(False)
+        self.assertTrue(np.isfinite(qd).all())
+        self.assertGreater(np.linalg.norm(qd), 1e-3)
+
+    def test_kinetic_energy_regularization_invalid_inertia(self):
+        """
+        Inertias that are not physically consistent are reported
+        """
+        _, solver = self.solver_with_leg_inertial(
+            '<inertial><origin xyz="0 0 0" rpy="0 0 0"/><mass value="0.01"/>'
+            '<inertia ixx="-1e-2" ixy="0" ixz="0" iyy="-1e-2" iyz="0" izz="-1e-2"/></inertial>'
+        )
+        with self.assertRaisesRegex(RuntimeError, "not positive semi-definite"):
+            solver.solve(False)
+
 
     def test_warm_start(self):
         """
