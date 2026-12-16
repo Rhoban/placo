@@ -17,8 +17,6 @@ else()
   set(PLACO_TINYXML2_TARGET PkgConfig::TINYXML2)
 endif()
 
-find_package(jsoncpp REQUIRED)
-
 # Enable C++17
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -149,6 +147,9 @@ target_include_directories(libplaco SYSTEM PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/qpmad/include>
   $<INSTALL_INTERFACE:include/placo/thirdparty>)
 
+# nlohmann/json (header-only, vendored, see thirdparty/nlohmann_json/README.md), used by the sources only
+target_include_directories(libplaco SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/nlohmann_json/include)
+
 # Must be kept in line with the dependencies found in cmake/placoConfig.cmake.in
 
 target_link_libraries(libplaco PUBLIC
@@ -156,7 +157,6 @@ target_link_libraries(libplaco PUBLIC
     Threads::Threads
     coal::coal
     ${PLACO_TINYXML2_TARGET}
-    jsoncpp_lib
     ${PROTOBUF_LIBRARIES}
   ${PROTOBUF_LIBRARIES}
 )

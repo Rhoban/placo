@@ -6,7 +6,6 @@ include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 find_dependency(Eigen3 3 NO_MODULE)
 find_dependency(coal)
-find_dependency(jsoncpp)
 
 # tinyxml2: found the same way as when placo was built, since the exported target names that target
 if ("@PLACO_TINYXML2_TARGET@" STREQUAL "tinyxml2::tinyxml2")

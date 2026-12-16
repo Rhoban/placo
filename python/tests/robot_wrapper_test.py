@@ -1,6 +1,8 @@
 import unittest
 import placo
 import os
+import shutil
+import tempfile
 import numpy as np
 from placo_utils.tf import tf
 
@@ -188,6 +190,67 @@ class TestWrapper(unittest.TestCase):
                                                 atol=1e-12), msg=msg)
                     self.assertTrue(np.allclose(robot.compact_frame_jacobian_time_variation(frame, reference, columns),
                                                 dJ[:, columns], atol=1e-12), msg=msg)
+
+    def load_collision_pairs(self, content: str):
+        """
+        Loads collision pairs from a JSON file with the given content, returns the resulting pairs
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            filename = f"{directory}/collisions.json"
+            with open(filename, "w") as file:
+                file.write(content)
+            self.robot.load_collision_pairs(filename)
+
+        return sorted(tuple(sorted(pair)) for pair in self.robot.collision_model.collision_pairs)
+
+    def test_load_collision_pairs(self):
+        """
+        Collision pairs can be given as indices of collision objects or as names of bodies
+        """
+        robot = placo.RobotWrapper(f"{this_dir}/quadruped/robot.urdf")
+        self.robot = robot
+        objects = robot.collision_model.objects
+        frame_names = list(robot.frame_names())
+        bodies = [frame_names[obj.parent_frame] for obj in objects]
+
+        # Indices
+        self.assertEqual(self.load_collision_pairs("[[0, 3], [1, 2], [3, 0]]"), [(0, 3), (1, 2)])
+
+        # Body names: all the pairs between the objects of both bodies
+        body1, body2 = bodies[0], next(body for body in bodies if body != bodies[0])
+        expected = sorted(
+            tuple(sorted((k1, k2)))
+            for k1 in range(len(objects))
+            if bodies[k1] == body1
+            for k2 in range(len(objects))
+            if bodies[k2] == body2
+        )
+        self.assertEqual(self.load_collision_pairs(f'[["{body1}", "{body2}"]]'), expected)
+
+        # Errors
+        with self.assertRaisesRegex(RuntimeError, "can't be loaded"):
+            self.load_collision_pairs(f'[["{body1}", "unknown_body"]]')
+        with self.assertRaisesRegex(RuntimeError, "array of int or strings"):
+            self.load_collision_pairs(f'[[0, "{body1}"]]')
+        with self.assertRaisesRegex(RuntimeError, "invalid pair"):
+            self.load_collision_pairs(f"[[0, {len(objects)}]]")
+        with self.assertRaisesRegex(RuntimeError, "Can't parse collision pairs file"):
+            self.load_collision_pairs("[[0, 3]")
+        with self.assertRaisesRegex(RuntimeError, "should be an array of pairs"):
+            self.load_collision_pairs('{"pairs": [[0, 3]]}')
+
+    def test_collisions_json(self):
+        """
+        A collisions.json file next to the URDF is loaded with the robot
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            shutil.copytree(f"{this_dir}/quadruped", directory, dirs_exist_ok=True)
+            with open(f"{directory}/collisions.json", "w") as file:
+                file.write("[[0, 3], [1, 2]]")
+            robot = placo.RobotWrapper(f"{directory}/robot.urdf")
+
+        self.assertEqual(sorted(tuple(sorted(pair)) for pair in robot.collision_model.collision_pairs), [(0, 3), (1, 2)])
+
 
 if __name__ == "__main__":
     unittest.main()
