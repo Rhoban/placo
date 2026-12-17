@@ -1,13 +1,6 @@
 #include "placo/tools/axises_mask.h"
 #include <stdexcept>
 
-
-if defined(EIGEN_VERSION_AT_LEAST) && EIGEN_VERSION_AT_LEAST(5, 0, 0)
-#define PLACO_TOOLS_AXISES_MASK_ALL Eigen::placeholders::all
-#else
-#define PLACO_TOOLS_AXISES_MASK_ALL Eigen::all
-#endif
-
 namespace placo::tools
 {
 AxisesMask::AxisesMask()
@@ -68,22 +61,10 @@ void AxisesMask::set_axises(std::string axises, std::string frame_)
 
 Eigen::MatrixXd AxisesMask::apply(Eigen::MatrixXd M)
 {
-  Eigen::MatrixXd M_masked;
-
-  if (frame == ReferenceFrame::CustomFrame)
-  {
-    M_masked = R_custom_world * M;
-  }
-  else if (frame == ReferenceFrame::LocalFrame)
-  {
-    M_masked = R_local_world * M;
-  }
-  else
-  {
-    M_masked = M;
-  }
-
-  return M_masked(indices, PLACO_TOOLS_AXISES_MASK_ALL);
+  // Rows are selected without Eigen::all, which is Eigen::placeholders::all in Eigen 5
+  Eigen::MatrixXd M_masked(indices.size(), M.cols());
+  apply(M, M_masked);
+  return M_masked;
 }
 
 void AxisesMask::apply(const Eigen::Ref<const Eigen::MatrixXd>& M, Eigen::Ref<Eigen::MatrixXd> out) const

@@ -4,7 +4,7 @@ include(CMakeFindDependencyMacro)
 
 # Must be kept in line with the dependencies of libplaco in CMakeLists.txt. The private ones are found too, since the
 # exported target names them to the linker for liblibplaco.so's own dependencies
-find_dependency(Eigen3 3 NO_MODULE)
+find_dependency(Eigen3 NO_MODULE)
 find_dependency(coal)
 
 # tinyxml2: found the same way as when placo was built, since the exported target names that target
