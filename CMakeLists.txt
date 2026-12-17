@@ -3,7 +3,6 @@ project(placo)
 
 option(PLACO_BUILD_PYTHON "Build the Python bindings (placo module, stubs and placo_utils)" ON)
 
-find_package(Threads)
 find_package(coal REQUIRED)
 
 # tinyxml2: its CMake package, or pkg-config (some distributions, e.g. Ubuntu 22.04's libtinyxml2-dev, don't provide
@@ -124,9 +123,6 @@ add_library(libplaco SHARED
     src/placo/dynamics/dynamics_solver.cpp
     src/placo/dynamics/constraint.cpp
     src/placo/dynamics/avoid_self_collisions_constraint.cpp
-
-    ${PROTO_SRCS}
-    ${PROTO_HDRS}  
 )
 
 add_library(placo::placo ALIAS libplaco)
@@ -138,7 +134,6 @@ target_compile_features(libplaco PUBLIC cxx_std_17)
 target_include_directories(libplaco PUBLIC 
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src> 
   $<INSTALL_INTERFACE:include>
-  ${PROTOBUF_INCLUDE_DIRS}
   $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>)
 
 # qpmad QP solver (header-only, vendored, see thirdparty/qpmad/README.md). It is installed under include/placo so
@@ -150,17 +145,14 @@ target_include_directories(libplaco SYSTEM PUBLIC
 # nlohmann/json (header-only, vendored, see thirdparty/nlohmann_json/README.md), used by the sources only
 target_include_directories(libplaco SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/nlohmann_json/include)
 
-# Must be kept in line with the dependencies found in cmake/placoConfig.cmake.in
-
-target_link_libraries(libplaco PUBLIC
+# Must be kept in line with the dependencies found in cmake/placoConfig.cmake.in. Only Eigen is used by the headers
+target_link_libraries(libplaco
+  PUBLIC
     Eigen3::Eigen
-    Threads::Threads
+  PRIVATE
     coal::coal
     ${PLACO_TINYXML2_TARGET}
-    ${PROTOBUF_LIBRARIES}
-  ${PROTOBUF_LIBRARIES}
 )
-target_compile_definitions(libplaco PUBLIC)
 
 if(TARGET rhoban_utils)
   message("Placo: Rhoban utils is present, enabling it")
