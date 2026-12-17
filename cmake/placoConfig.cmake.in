@@ -2,8 +2,8 @@
 
 include(CMakeFindDependencyMacro)
 
-# Must be kept in line with the dependencies of libplaco in CMakeLists.txt
-find_dependency(Threads)
+# Must be kept in line with the dependencies of libplaco in CMakeLists.txt. The private ones are found too, since the
+# exported target names them to the linker for liblibplaco.so's own dependencies
 find_dependency(Eigen3 3 NO_MODULE)
 find_dependency(coal)
 
