@@ -33,6 +33,40 @@ class TestProblem(unittest.TestCase):
         # Checking multiplication
         self.assertNumpyEqual(e.left_multiply(np.eye(16) * 2).A, 2 * np.eye(16))
 
+    def test_expression_constants(self):
+        """
+        Operations between multi-rows expressions and constants (scalars, vectors), sum and mean
+        """
+        problem = placo.Problem()
+        x = problem.add_variable(4)
+        e = x.expr(0, 3)  # 3 rows, 4 columns
+        v = np.array([1.0, 2.0, 3.0])
+
+        # Scalars apply to all rows
+        self.assertNumpyEqual((e + 1.0).b, np.ones(3))
+        self.assertNumpyEqual((e - 1.0).b, -np.ones(3))
+        self.assertNumpyEqual((e - 1.0).A, e.A)
+        self.assertNumpyEqual((1.0 + e).b, np.ones(3))
+        self.assertNumpyEqual((1.0 - e).b, np.ones(3))
+        self.assertNumpyEqual((1.0 - e).A, -e.A)
+
+        # Vector - expression (numpy would handle v - e itself, so the C++ operator is called directly)
+        self.assertNumpyEqual(e.__rsub__(v).A, -e.A)
+        self.assertNumpyEqual(e.__rsub__(v).b, v)
+        self.assertNumpyEqual(e.__radd__(v).A, e.A)
+        self.assertNumpyEqual(e.__radd__(v).b, v)
+
+        # Sum and mean are over the rows
+        self.assertNumpyEqual((e + v).sum().A, np.array([1.0, 1.0, 1.0, 0.0]))
+        self.assertNumpyEqual((e + v).sum().b, 6.0)
+        self.assertNumpyEqual((e + v).mean().A, np.array([1.0, 1.0, 1.0, 0.0]) / 3)
+        self.assertNumpyEqual((e + v).mean().b, 2.0)
+
+        # Solving with such expressions
+        problem.add_constraint(x.expr() - 1.0 == 0)
+        problem.solve()
+        self.assertNumpyEqual(x.value, np.ones(4))
+
     def test_expressions(self):
         """
         Testing basic expression shapes
@@ -355,6 +389,35 @@ class TestProblem(unittest.TestCase):
         self.assertTrue(cst2.is_active)
         self.assertFalse(cst3.is_active)
 
+    def test_active_constraints_with_bounds(self):
+        """
+        Active hard inequalities are reported when bounds and soft inequalities (slack variables) are also present
+        """
+        problem = placo.Problem()
+        x = problem.add_variable(2)
+        problem.add_bounds(x, 0, np.array([-10.0, -10.0]), np.array([10.0, 10.0]))
+        problem.add_constraint(x.expr(1, 1) <= 5.0).configure("soft", 1.0)
+        active = problem.add_constraint(x.expr(0, 1) <= 1.0)
+        inactive = problem.add_constraint(x.expr(0, 1) >= -1.0)
+        problem.add_constraint(x.expr() == np.array([3.0, 0.0])).configure("soft", 1.0)
+        problem.solve()
+
+        self.assertNumpyEqual(x.value, [1.0, 0.0])
+        self.assertTrue(active.is_active)
+        self.assertFalse(inactive.is_active)
+
+    def test_badly_scaled_constraints(self):
+        """
+        Constraints with very small or large coefficients are enforced (the solver tolerances are absolute)
+        """
+        for scale in [1e-13, 1.0, 1e10]:
+            problem = placo.Problem()
+            x = problem.add_variable(2)
+            problem.add_constraint(x.expr() == np.array([1.0, 1.0])).configure("soft", 1.0)
+            problem.add_constraint(scale * x.expr(0, 1) <= scale * 0.5)
+            problem.solve()
+            self.assertNumpyEqual(x.value, [0.5, 1.0], msg=f"scale {scale}")
+
     def test_exactly_constrained(self):
         """
         Testing what happens if a problem is *exactly* constrained
@@ -391,6 +454,266 @@ class TestProblem(unittest.TestCase):
         self.assertNumpyEqual(polynom.value(1, 0), 1)
         self.assertNumpyEqual(polynom.value(1, 1), 0)
 
+    def build_random_problem(self, rewrite_equalities, n, n_eq, n_ineq, seed):
+        """
+        Random feasible problem mixing hard equalities, soft equalities and hard inequalities
+        """
+        rng = np.random.default_rng(seed)
+        problem = placo.Problem()
+        problem.rewrite_equalities = rewrite_equalities
+        x = problem.add_variable(n)
+        x0 = rng.normal(size=n)
+
+        A = rng.normal(size=(n_eq, n))
+        problem.add_constraint(x.expr().left_multiply(A) == A @ x0)
+
+        # Soft objective pulling away from the feasible point, so that some inequalities are active
+        problem.add_constraint(x.expr() == 3 * rng.normal(size=n)).configure("soft", 1.0)
+
+        G = rng.normal(size=(n_ineq, n))
+        h = G @ x0 + 0.1
+        problem.add_constraint(x.expr().left_multiply(G) <= h)
+
+        problem.solve()
+        return x.value, A, x0, G, h
+
+    def test_equality_elimination(self):
+        """
+        Eliminating hard equalities (rewrite_equalities, QR decomposition) should give the same solution as
+        keeping them in the QP, both with few equalities (many free variables) and many equalities (few free
+        variables)
+        """
+        for n, n_eq, n_ineq in [(40, 4, 20), (30, 24, 10)]:
+            for seed in range(3):
+                x_rewrite, A, x0, G, h = self.build_random_problem(True, n, n_eq, n_ineq, seed)
+                x_kkt, _, _, _, _ = self.build_random_problem(False, n, n_eq, n_ineq, seed)
+
+                self.assertNumpyEqual(x_rewrite, x_kkt, msg=f"Solutions differ (n={n}, n_eq={n_eq}, seed={seed})")
+                self.assertNumpyEqual(A @ x_rewrite, A @ x0, msg="Hard equalities should hold")
+                self.assertTrue(np.all(G @ x_rewrite <= h + 1e-8), msg="Hard inequalities should hold")
+
+    def test_soft_inequalities_analytical(self):
+        """
+        min ||x||^2 + ||x0 - 1 - s0||^2 + 3 ||x1 - 2 - s1||^2 with s >= 0: x0 = 0.5, x1 = 1.5 (soft
+        inequalities x0 >= 1 and x1 >= 2). Also checked with a hard equality on a third variable, with and without
+        rewriting the equalities.
+        """
+        for with_equality in [False, True]:
+            for rewrite_equalities in [True, False]:
+                problem = placo.Problem()
+                problem.rewrite_equalities = rewrite_equalities
+                x = problem.add_variable(3)
+                problem.add_constraint(x.expr(0, 2) == 0.0).configure("soft", 1.0)
+                problem.add_constraint(x.expr(0, 1) >= 1.0).configure("soft", 1.0)
+                problem.add_constraint(x.expr(1, 1) >= 2.0).configure("soft", 3.0)
+                if with_equality:
+                    problem.add_constraint(x.expr(2, 1) == 5.0)
+                else:
+                    problem.add_constraint(x.expr(2, 1) == 5.0).configure("soft", 1.0)
+                problem.solve()
+
+                self.assertNumpyEqual(x.value, np.array([0.5, 1.5, 5.0]), epsilon=1e-5)
+
+    def build_soft_inequalities_problem(self, rewrite_equalities, explicit_slacks, seed):
+        """
+        Random problem with hard/soft equalities and hard/soft inequalities. If explicit_slacks is True, soft
+        inequalities are replaced with explicit slack variables (hard s >= 0 and soft G x + s = h)
+        """
+        rng = np.random.default_rng(seed)
+        n, n_eq, n_ineq, n_soft = 20, 5, 10, 15
+        problem = placo.Problem()
+        problem.rewrite_equalities = rewrite_equalities
+        x = problem.add_variable(n)
+        x0 = rng.normal(size=n)
+
+        A = rng.normal(size=(n_eq, n))
+        problem.add_constraint(x.expr().left_multiply(A) == A @ x0)
+        problem.add_constraint(x.expr() == 3 * rng.normal(size=n)).configure("soft", 1.0)
+        G = rng.normal(size=(n_ineq, n))
+        problem.add_constraint(x.expr().left_multiply(G) <= G @ x0 + 0.1)
+
+        Gs = rng.normal(size=(n_soft, n))
+        hs = Gs @ x0
+        weight = 10.0
+        if explicit_slacks:
+            s = problem.add_variable(n_soft)
+            problem.add_constraint(s.expr() >= 0.0)
+            problem.add_constraint(x.expr().left_multiply(Gs) + s.expr() == hs).configure("soft", weight)
+        else:
+            problem.add_constraint(x.expr().left_multiply(Gs) <= hs).configure("soft", weight)
+
+        problem.solve()
+        return x.value
+
+    def test_soft_inequalities_random(self):
+        """
+        Soft inequalities should give the same solution with or without rewriting the equalities, and the same
+        solution as explicit slack variables
+        """
+        for seed in range(5):
+            x_rewrite = self.build_soft_inequalities_problem(True, False, seed)
+            x_no_rewrite = self.build_soft_inequalities_problem(False, False, seed)
+            x_explicit = self.build_soft_inequalities_problem(True, True, seed)
+
+            self.assertNumpyEqual(x_rewrite, x_no_rewrite, msg=f"rewrite_equalities changes the solution (seed {seed})")
+            self.assertNumpyEqual(x_rewrite, x_explicit, msg=f"Explicit slacks give a different solution (seed {seed})")
+
+    def test_bounds(self):
+        """
+        Bounds give the same solution as the equivalent hard inequalities, with or without the elimination of
+        equalities. Bounds on the same values are merged.
+        """
+        inf = np.inf
+        for rewrite in [True, False]:
+            for seed in range(3):
+                solutions = []
+                for use_bounds in [False, True]:
+                    rng = np.random.default_rng(seed)
+                    problem = placo.Problem()
+                    problem.rewrite_equalities = rewrite
+                    x = problem.add_variable(4)
+                    y = problem.add_variable(4)
+                    for v in [x, y]:
+                        problem.add_constraint(v.expr(0, 2).left_multiply(rng.normal(size=(1, 2))) == rng.normal())
+                    # Pulling the solution out of the bounds
+                    problem.add_constraint(x.expr() == 3.0 * rng.normal(size=4)).configure("soft", 1.0)
+                    problem.add_constraint(y.expr() == 3.0 * rng.normal(size=4)).configure("soft", 1.0)
+
+                    lower, upper = np.array([-1.0, -inf, -0.5, -2.0]), np.array([1.0, 0.5, inf, 2.0])
+                    tighter_upper = np.array([0.8, 1.0, 1.0, 1.0])
+                    if use_bounds:
+                        problem.add_bounds(x, 0, lower, upper)
+                        problem.add_bounds(x, 0, np.full(4, -inf), tighter_upper)
+                        problem.add_bounds(y, 1, np.array([-0.3, -0.2]), np.array([0.3, 0.2]))
+                    else:
+                        for k in range(4):
+                            if np.isfinite(lower[k]):
+                                problem.add_constraint(x.expr(k, 1) >= lower[k])
+                            problem.add_constraint(x.expr(k, 1) <= min(upper[k], tighter_upper[k]))
+                        problem.add_constraint(y.expr(1, 2) >= np.array([-0.3, -0.2]))
+                        problem.add_constraint(y.expr(1, 2) <= np.array([0.3, 0.2]))
+                    problem.solve()
+                    solutions.append(problem.x.copy())
+                msg = f"rewrite={rewrite} seed={seed}"
+                self.assertNumpyEqual(solutions[0], solutions[1], msg=msg)
+                self.assertTrue(np.all(solutions[1][:4] <= np.minimum(upper, tighter_upper) + 1e-8), msg=msg)
+                self.assertTrue(np.all(solutions[1][:4] >= lower - 1e-8), msg=msg)
+
+        # Invalid sizes, and bounds being cleared with the constraints
+        problem = placo.Problem()
+        x = problem.add_variable(3)
+        with self.assertRaises(RuntimeError):
+            problem.add_bounds(x, 2, np.zeros(2), np.ones(2))
+        with self.assertRaises(RuntimeError):
+            problem.add_bounds(x, 0, np.zeros(2), np.ones(3))
+        problem.add_bounds(x, 0, np.ones(3), np.ones(3))
+        problem.add_constraint(x.expr() == 0.0).configure("soft", 1.0)
+        problem.solve()
+        self.assertNumpyEqual(x.value, np.ones(3))
+        problem.clear_constraints()
+        problem.add_constraint(x.expr() == 0.0).configure("soft", 1.0)
+        problem.solve()
+        self.assertNumpyEqual(x.value, np.zeros(3))
+
+    def test_fixed_variables(self):
+        """
+        Values with equal bounds are fixed and removed from the QP, giving the same solution as equality constraints
+        """
+        for rewrite in [True, False]:
+            for seed in range(3):
+                solutions = []
+                for use_bounds in [False, True]:
+                    rng = np.random.default_rng(seed)
+                    problem = placo.Problem()
+                    problem.rewrite_equalities = rewrite
+                    x = problem.add_variable(5)
+                    y = problem.add_variable(3)
+                    problem.add_constraint(x.expr(0, 3).left_multiply(rng.normal(size=(1, 3))) == rng.normal())
+                    mixed = x.expr().left_multiply(rng.normal(size=(2, 5)))
+                    mixed = mixed + y.expr(0, 2).left_multiply(rng.normal(size=(2, 2)))
+                    problem.add_constraint(mixed <= 0.1)
+                    problem.add_constraint(y.expr(1, 2) >= -0.2).configure("soft", 10.0)
+                    problem.add_constraint(x.expr() == 3.0 * rng.normal(size=5)).configure("soft", 1.0)
+                    problem.add_constraint(y.expr() == 3.0 * rng.normal(size=3)).configure("soft", 1.0)
+                    problem.add_bounds(y, 0, np.array([-0.5]), np.array([0.5]))
+
+                    fixed = np.array([0.3, -0.2])
+                    if use_bounds:
+                        problem.add_bounds(x, 1, fixed, fixed)
+                        problem.add_bounds(y, 2, np.zeros(1), np.zeros(1))
+                    else:
+                        problem.add_constraint(x.expr(1, 2) == fixed)
+                        problem.add_constraint(y.expr(2, 1) == 0.0)
+                    problem.solve()
+                    self.assertEqual(problem.fixed_variables, 3 if use_bounds else 0)
+                    solutions.append(problem.x.copy())
+                msg = f"rewrite={rewrite} seed={seed}"
+                self.assertNumpyEqual(solutions[0], solutions[1], msg=msg)
+                self.assertNumpyEqual(solutions[1][1:3], fixed, msg=msg)
+
+    def test_compact_constraints(self):
+        """
+        Compact constraints (on some columns) give the same solution as the equivalent dense constraints, with or
+        without elimination of the equalities (QR or sparse elimination)
+        """
+        n = 11
+        for seed in range(4):
+            rng = np.random.default_rng(seed)
+            # (columns, type, priority, weight, rows): two independent equalities blocks (structure for the sparse
+            # elimination), soft objectives, hard and soft inequalities
+            specs = [
+                ([0, 1, 4], "eq", "hard", 1.0, 1),
+                ([2, 3, 7], "eq", "hard", 1.0, 2),
+                (list(range(n)), "eq", "soft", 1.0, n),
+                ([1, 5, 9], "ineq", "hard", 1.0, 2),
+                ([2, 7, 10], "ineq", "soft", 10.0, 1),
+                ([6, 8], "eq", "soft", 0.5, 2),
+            ]
+            data = [
+                (cols, t, p, w, rng.normal(size=(r, len(cols))), rng.normal(size=r) * 3) for cols, t, p, w, r in specs
+            ]
+
+            solutions = []
+            for compact in [False, True]:
+                for mode in ["qr", "none", "sparse"]:
+                    problem = placo.Problem()
+                    problem.rewrite_equalities = mode != "none"
+                    problem.sparse_elimination = mode == "sparse"
+                    x = problem.add_variable(n)
+                    for cols, t, p, w, A, b in data:
+                        e = placo.Expression()
+                        if compact:
+                            e.A, e.b = A, b
+                        else:
+                            A_full = np.zeros((A.shape[0], n))
+                            A_full[:, cols] = A
+                            e.A, e.b = A_full, b
+                        constraint = problem.add_constraint(e == 0 if t == "eq" else e >= 0)
+                        constraint.configure(p, w)
+                        if compact:
+                            constraint.columns = np.array(cols, dtype=np.int32)
+                    problem.add_bounds(x, 0, np.array([-0.5, -1.0]), np.array([0.5, 1.0]))
+                    # Fixed variable
+                    problem.add_bounds(x, 6, np.array([0.2]), np.array([0.2]))
+                    problem.solve()
+                    if mode == "sparse":
+                        self.assertTrue(problem.sparse_elimination_used)
+                    self.assertEqual(problem.fixed_variables, 1)
+                    solutions.append(x.value.copy())
+
+            for solution in solutions[1:]:
+                self.assertNumpyEqual(solution, solutions[0], msg=f"seed={seed}", epsilon=1e-7)
+            self.assertAlmostEqual(solutions[0][6], 0.2)
+
+        # Inconsistent columns are refused
+        problem = placo.Problem()
+        x = problem.add_variable(3)
+        e = placo.Expression()
+        e.A, e.b = np.ones((1, 2)), np.zeros(1)
+        constraint = problem.add_constraint(e == 0)
+        constraint.columns = np.array([0, 1, 2], dtype=np.int32)
+        with self.assertRaises(RuntimeError):
+            problem.solve()
 
 if __name__ == "__main__":
     unittest.main()

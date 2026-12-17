@@ -18,7 +18,7 @@ From the repository.
 
 .. admonition:: Note
 
-  The above script will setup apt-repository for `robotpkg <https://stack-of-tasks.github.io/pinocchio/download.html>`_, and add extra configurations in your ``.bashrc`` file. You might have to reload your bash after.
+  The above script will setup apt-repository for `robotpkg <http://robotpkg.openrobots.org>`_, and add extra configurations in your ``.bashrc`` file. You might have to reload your bash after.
 
 
 .. admonition:: Instaling on older systems
@@ -51,3 +51,26 @@ Using built Python bindings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 You can now add the ``build/lib/python3-X/site-packages`` directory to your ``PYTHONPATH`` to use PlaCo.
+
+Using the C++ library from another CMake project
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The Python bindings can be left out of the build, which then no longer needs Python, eigenpy nor Boost Python:
+
+.. code-block:: bash
+
+    cmake .. -DCMAKE_BUILD_TYPE=Release -DPLACO_BUILD_PYTHON=OFF -DCMAKE_INSTALL_PREFIX=/usr/local
+    make -j 8 install
+
+This installs the library, its headers and a CMake package, to be used with:
+
+.. code-block:: cmake
+
+    find_package(placo REQUIRED)
+    target_link_libraries(my_target PRIVATE placo::placo)
+
+The same ``placo::placo`` target is available when PlaCo is added to a project with ``add_subdirectory``.
+
+.. admonition:: Note
+
+  When a ``rhoban_utils`` target is built in the same tree, the library is installed without the CMake package.

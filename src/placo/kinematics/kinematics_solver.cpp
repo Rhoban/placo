@@ -1,9 +1,8 @@
 #include "placo/kinematics/kinematics_solver.h"
-#include "eiquadprog/eiquadprog.hpp"
-#include "pinocchio/algorithm/geometry.hpp"
 #include "placo/model/robot_wrapper.h"
 #include "placo/problem/problem.h"
 #include "placo/tools/utils.h"
+#include <algorithm>
 
 namespace placo::kinematics
 {
@@ -294,19 +293,31 @@ void KinematicsSolver::compute_limits_inequalities()
     throw std::runtime_error("You enabled velocity limits but didn't set solver.dt");
   }
 
+  // Limits are bounds on the joints deltas qd (without the floating base)
   if (joint_limits)
   {
-    problem.add_constraint(robot.state.q.bottomRows(N - 6) + qd->expr(6) <=
-                           robot.model.upperPositionLimit.bottomRows(N - 6));
-
-    problem.add_constraint(robot.model.lowerPositionLimit.bottomRows(N - 6) <=
-                           robot.state.q.bottomRows(N - 6) + qd->expr(6));
+    // q_min <= q + qd <= q_max, for the degrees of freedom that have a configuration coordinate of their own (see
+    // RobotWrapper::v_to_q)
+    limits_lower.setConstant(N - 6, -std::numeric_limits<double>::infinity());
+    limits_upper.setConstant(N - 6, std::numeric_limits<double>::infinity());
+    for (int k = 0; k < N - 6; k++)
+    {
+      int q_index = robot.v_to_q[k + 6];
+      if (q_index >= 0)
+      {
+        limits_lower[k] = robot.model.lower_position_limit[q_index] - robot.state.q[q_index];
+        limits_upper[k] = robot.model.upper_position_limit[q_index] - robot.state.q[q_index];
+      }
+    }
+    problem.add_bounds(*qd, 6, limits_lower, limits_upper);
   }
 
   if (velocity_limits)
   {
-    problem.add_constraint(qd->expr(6) <= dt * robot.model.velocityLimit.bottomRows(N - 6));
-    problem.add_constraint(-dt * robot.model.velocityLimit.bottomRows(N - 6) <= qd->expr(6));
+    // -dt v_max <= qd <= dt v_max
+    limits_upper = dt * robot.model.velocity_limit.bottomRows(N - 6);
+    limits_lower = -limits_upper;
+    problem.add_bounds(*qd, 6, limits_lower, limits_upper);
   }
 }
 
@@ -334,11 +345,10 @@ Eigen::VectorXd KinematicsSolver::solve(bool apply)
       continue;
     }
 
-    // This could be written (task->A * qd->expr() == task->b), but would come with the
-    // significant cost of multiplying A with identity matrix for each task
-    Expression e;
-    e.A = task->A;
-
+    // The task A qd = b is added as the constraint A qd - b = 0, filled in place (compact if the task is, see
+    // Task::columns)
+    ProblemConstraint& constraint = problem.add_constraint();
+    constraint.columns = task->columns;
     ProblemConstraint::Priority task_priority = ProblemConstraint::Hard;
 
     if (task->priority == Task::Priority::Scaled)
@@ -352,38 +362,52 @@ Eigen::VectorXd KinematicsSolver::solve(bool apply)
         {
           scale_variable = &problem.add_variable(1);
         }
-        problem.add_constraint(scale_variable->expr() >= 0);
-        problem.add_constraint(scale_variable->expr() <= 1);
-        problem.add_constraint(scale_variable->expr() == 1).configure(ProblemConstraint::Soft, 1.0);
+        problem.add_bounds(*scale_variable, 0, Eigen::Matrix<double, 1, 1>::Zero(),
+                           Eigen::Matrix<double, 1, 1>::Ones());
+        ProblemConstraint& scale_objective = problem.add_constraint();
+        scale_objective.columns.assign(1, scale_variable->k_start);
+        scale_objective.expression.A.setOnes(1, 1);
+        scale_objective.expression.b.setConstant(1, -1.);
+        scale_objective.configure(ProblemConstraint::Soft, 1.0);
       }
-      Expression scaled_error_minus_A = task->b * scale_variable->expr();
-      scaled_error_minus_A.A.block(0, 0, e.A.rows(), e.A.cols()) -= e.A;
-      e.A = -scaled_error_minus_A.A;
 
-      e.b = Eigen::VectorXd::Zero(task->b.rows());
-    }
-    else if (task->priority == Task::Priority::Soft)
-    {
-      task_priority = ProblemConstraint::Soft;
-      e.b = -task->b;
+      // A qd - b s = 0
+      if (constraint.columns.empty())
+      {
+        for (int k = 0; k < task->A.cols(); k++)
+        {
+          constraint.columns.push_back(k);
+        }
+      }
+      constraint.columns.push_back(scale_variable->k_start);
+      int cols = task->A.cols();
+      constraint.expression.A.resize(task->A.rows(), cols + 1);
+      constraint.expression.A.leftCols(cols) = task->A;
+      constraint.expression.A.col(cols) = -task->b;
+      constraint.expression.b.setZero(task->b.rows());
     }
     else
     {
-      e.b = -task->b;
+      if (task->priority == Task::Priority::Soft)
+      {
+        task_priority = ProblemConstraint::Soft;
+      }
+      constraint.expression.A = task->A;
+      constraint.expression.b = -task->b;
     }
 
-    problem.add_constraint(e == 0).configure(task_priority, task->weight);
+    constraint.configure(task_priority, task->weight);
   }
 
-  // Masked DoFs are hard equality constraints enforcing no deltas
+  // Masked DoFs are bounded to zero deltas
   for (auto& joint : masked_dof)
   {
-    problem.add_constraint(qd->expr(joint, 1) == 0);
+    problem.add_bounds(*qd, joint, Eigen::Matrix<double, 1, 1>::Zero(), Eigen::Matrix<double, 1, 1>::Zero());
   }
 
   if (masked_fbase)
   {
-    problem.add_constraint(qd->expr(0, 6) == 0.);
+    problem.add_bounds(*qd, 0, Eigen::Matrix<double, 6, 1>::Zero(), Eigen::Matrix<double, 6, 1>::Zero());
   }
 
   compute_limits_inequalities();
@@ -408,11 +432,11 @@ Eigen::VectorXd KinematicsSolver::solve(bool apply)
     // Initial robot configuration
     auto q_save = robot.state.q;
 
-    robot.state.q = pinocchio::integrate(robot.model, robot.state.q, qd_sol);
+    robot.state.q = robot.model.integrate(robot.state.q, qd_sol);
     if (dt > 0)
     {
       auto qd_save = robot.state.qd;
-      robot.state.qd = pinocchio::difference(robot.model, q_save, robot.state.q) / dt;
+      robot.state.qd = robot.model.difference(q_save, robot.state.q) / dt;
       robot.state.qdd = (robot.state.qd - qd_save) / dt;
     }
   }
@@ -443,14 +467,14 @@ void KinematicsSolver::clear()
   constraints.clear();
 }
 
-std::set<Task*> KinematicsSolver::get_tasks()
+std::vector<Task*> KinematicsSolver::get_tasks()
 {
   return tasks;
 }
 
 void KinematicsSolver::remove_task(Task& task)
 {
-  tasks.erase(&task);
+  tasks.erase(std::remove(tasks.begin(), tasks.end(), &task), tasks.end());
 
   if (task.solver_memory)
   {
@@ -460,8 +484,8 @@ void KinematicsSolver::remove_task(Task& task)
 
 void KinematicsSolver::remove_task(FrameTask& task)
 {
-  tasks.erase(task.position);
-  tasks.erase(task.orientation);
+  tasks.erase(std::remove(tasks.begin(), tasks.end(), (Task*)task.position), tasks.end());
+  tasks.erase(std::remove(tasks.begin(), tasks.end(), (Task*)task.orientation), tasks.end());
 
   if (task.position->solver_memory)
   {
@@ -475,7 +499,7 @@ void KinematicsSolver::remove_task(FrameTask& task)
 
 void KinematicsSolver::remove_constraint(Constraint& constraint)
 {
-  constraints.erase(&constraint);
+  constraints.erase(std::remove(constraints.begin(), constraints.end(), &constraint), constraints.end());
 
   if (constraint.solver_memory)
   {
@@ -517,13 +541,23 @@ void KinematicsSolver::dump_status_stream(std::ostream& stream)
 void KinematicsSolver::add_task(Task& task)
 {
   task.solver = this;
-  tasks.insert(&task);
+
+  // Adding a task that is already present would duplicate its contribution to the problem
+  if (std::find(tasks.begin(), tasks.end(), &task) == tasks.end())
+  {
+    tasks.push_back(&task);
+  }
 }
 
 void KinematicsSolver::add_constraint(Constraint& constraint)
 {
   constraint.solver = this;
-  constraints.insert(&constraint);
+
+  // Adding a constraint that is already present would duplicate its contribution to the problem
+  if (std::find(constraints.begin(), constraints.end(), &constraint) == constraints.end())
+  {
+    constraints.push_back(&constraint);
+  }
 }
 
 void KinematicsSolver::dump_status()

@@ -1,4 +1,3 @@
-#include <pinocchio/fwd.hpp>
 
 #include "expose-utils.hpp"
 #include "module.h"
@@ -122,6 +121,7 @@ void exposeDynamics()
       .def<void (DynamicsSolver::*)(Constraint&)>("add_constraint", &DynamicsSolver::add_constraint)
       .def<void (DynamicsSolver::*)(Constraint&)>("add_constraint", &DynamicsSolver::add_constraint)
       .def("clear", &DynamicsSolver::clear)
+      .def("tasks_count", &DynamicsSolver::tasks_count)
       .def<void (DynamicsSolver::*)(Task&)>("remove_task", &DynamicsSolver::remove_task)
       .def<void (DynamicsSolver::*)(FrameTask&)>("remove_task", &DynamicsSolver::remove_task)
       .def("remove_contact", &DynamicsSolver::remove_contact)
@@ -159,7 +159,7 @@ void exposeDynamics()
                                                                         &DynamicsSolver::add_frame_task);
 
   class__<Task, bases<tools::Prioritized>, boost::noncopyable>("DynamicsTask", no_init)
-      .def_readwrite("A", &Task::A)
+      .add_property("A", &Task::dense_A)
       .def_readwrite("b", &Task::b)
       .add_property("kp", &Task::kp, &Task::kp)
       .add_property("kd", &Task::kd, &Task::kd)

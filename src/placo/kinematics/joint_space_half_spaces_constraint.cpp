@@ -19,25 +19,29 @@ void JointSpaceHalfSpacesConstraint::add_constraint(placo::problem::Problem& pro
     throw std::runtime_error("Matrix A should have ndof cols in joint-space half-spaces constraint");
   }
 
-  Eigen::MatrixXd A_no_fbase = A.block(0, 7, A.rows(), A.cols() - 7);
-  int ndof = solver->N - 6;
-
-  // We want Aq <= b
-  // So A(q0 + dq) <= b
-  placo::problem::Expression expression;
-  expression.A = Eigen::MatrixXd(A.rows(), solver->N);
-  expression.A.setZero();
-  expression.A.block(0, 6, A_no_fbase.rows(), ndof) = A_no_fbase;
-
-  expression.b = Eigen::VectorXd(A.rows());
-  expression.b.setZero();
-  expression.b = A_no_fbase * solver->robot.state.q.block(7, 0, ndof, 1);
-
-  problem.add_constraint(expression <= b)
-      .configure(priority == Prioritized::Priority::Hard ? problem::ProblemConstraint::Hard :
-                                                           problem::ProblemConstraint::Soft,
-                 weight);
-  ;
+  // We want Aq <= b, A having a column per configuration coordinate
+  // So A(q0 + dq) <= b, the constraint only depends on the joints (not the floating base), through the degrees of
+  // freedom that have a configuration coordinate of their own (see RobotWrapper::v_to_q)
+  int n_joints_q = A.cols() - 7;
+  problem::ProblemConstraint& constraint = problem.add_constraint();
+  constraint.type = problem::ProblemConstraint::Inequality;
+  constraint.columns.clear();
+  for (int k = 6; k < solver->N; k++)
+  {
+    if (solver->robot.v_to_q[k] >= 0)
+    {
+      constraint.columns.push_back(k);
+    }
+  }
+  constraint.expression.A.resize(A.rows(), constraint.columns.size());
+  for (int k = 0; k < (int)constraint.columns.size(); k++)
+  {
+    constraint.expression.A.col(k) = -A.col(solver->robot.v_to_q[constraint.columns[k]]);
+  }
+  constraint.expression.b = b - A.rightCols(n_joints_q) * solver->robot.state.q.bottomRows(n_joints_q);
+  constraint.configure(priority == Prioritized::Priority::Hard ? problem::ProblemConstraint::Hard :
+                                                                 problem::ProblemConstraint::Soft,
+                       weight);
 }
 
 }  // namespace placo::kinematics

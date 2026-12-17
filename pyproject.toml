@@ -2,12 +2,10 @@
 build-backend = "cmeel"
 requires = [
   "cmeel[build]",
-  "eiquadprog >= 1.2.6, < 2",
-  "pin[build]==3.8.0",
-  "rhoban-cmeel-jsoncpp",
+  "eigenpy[build]==3.13.0",
+  "libcoal[build]==3.0.3",
   "doxystub >= 0.1.7",
-  "cmeel-urdfdom==4.0.1",
-  "cmeel-tinyxml2==10.0.0",
+  "cmeel-tinyxml2==11.0.0",
   "cmake<4"
 ]
 
@@ -15,19 +13,19 @@ requires = [
 authors = [{ email = "team@rhoban.com", name = "Rhoban team" }]
 classifiers = []
 dependencies = [
-  "eiquadprog >= 1.2.6, < 2",
-  "pin==3.8.0",
-  "rhoban-cmeel-jsoncpp",
-  "cmeel-urdfdom==4.0.1",
-  "cmeel-tinyxml2==10.0.0",
-  "meshcat",
+  "eigenpy==3.13.0",
+  "libcoal==3.0.3",
+  "numpy",
+  "cmeel-tinyxml2==11.0.0",
+  "viser",
+  "pycollada",
   "ischedule"
 ]
 description = "PlaCo: Rhoban Planning and Control"
 license = "MIT"
 name = "placo"
 requires-python = ">= 3.10"
-version = "0.9.23"
+version = "0.13.0"
 
 [project.urls]
 changelog = "https://github.com/rhoban/placo/blob/main/CHANGELOG.md"
@@ -49,6 +47,8 @@ run-tests = false
 
 [tool.cibuildwheel.macos]
 before-all = "brew install --formula doxygen"
+# std::filesystem (model loading) is available from macOS 10.15 (the default target of x86_64 wheels is older)
+environment = { MACOSX_DEPLOYMENT_TARGET = "10.15" }
 
 [tool.cibuildwheel.linux]
 before-all = "yum install -y doxygen"

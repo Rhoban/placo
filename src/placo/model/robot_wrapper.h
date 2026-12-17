@@ -1,18 +1,21 @@
 #pragma once
 
+#include <iostream>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
 #include <Eigen/Dense>
-#include "pinocchio/algorithm/frames.hpp"
-#include "pinocchio/algorithm/joint-configuration.hpp"
-#include "pinocchio/algorithm/kinematics.hpp"
-#include "pinocchio/parsers/urdf.hpp"
-#include "pinocchio/parsers/mjcf.hpp"
-#include <pinocchio/container/boost-container-limits.hpp>
+#include "placo/model/spatial.h"
+#include "placo/model/model.h"
+#include "placo/model/data.h"
+#include "placo/model/geometry.h"
 
 namespace placo::model
 {
 /**
  * @brief This class contains the robot model, state, and all convenient methods. All the rigid body algorithms
- * (namely, based on pinocchio) are wrapped in this object
+ * (see algorithms.h) are wrapped in this object
  */
 class RobotWrapper
 {
@@ -78,9 +81,14 @@ public:
   State state;
 
   /**
-   * @brief The index of a frame (currently directly wrapped to pinocchio's FrameIndex)
+   * @brief The index of a frame (in model.frames)
    */
-  typedef pinocchio::FrameIndex FrameIndex;
+  typedef int FrameIndex;
+
+  /**
+   * @brief The index of a joint (in model.joints)
+   */
+  typedef int JointIndex;
 
   /**
    * @brief Loads collision pairs from a given JSON file.
@@ -121,14 +129,16 @@ public:
   /**
    * @brief Sets the value of a joint in state.q
    * @param name joint name
-   * @param value joint value (e.g rad for revolute or meters for prismatic)
+   * @param value joint value (e.g rad for revolute or meters for prismatic). For a continuous joint, the angle sets
+   * its two configuration coordinates (cos and sin)
    */
   void set_joint(const std::string& name, double value);
 
   /**
    * @brief Retrieves a joint value from state.q
    * @param name joint name
-   * @return the joint current (inner state) value (e.g rad for revolute or meters for prismatic)
+   * @return the joint current (inner state) value (e.g rad for revolute or meters for prismatic). For a continuous
+   * joint, its angle (in ]-pi, pi]) computed from its two configuration coordinates (cos and sin)
    */
   double get_joint(const std::string& name);
 
@@ -189,9 +199,18 @@ public:
   int get_joint_v_size(const std::string& name);
 
   /**
+   * @brief Velocity index to configuration index: v_to_q[v] is the index in \ref State.q of the degree of freedom v
+   * (index in \ref State.qd), or -1 for the degrees of freedom of the joints that don't have one configuration
+   * coordinate per degree of freedom (floating base, continuous joints, whose configuration is a cos and a sin...):
+   * those have no position or position limits of their own
+   */
+  std::vector<int> v_to_q;
+
+  /**
    * @brief Sets the limits for a given joint.
    *
-   * By default, the joint limits are loaded from the URDF file, this method can be used to override them.
+   * By default, the joint limits are loaded from the URDF file, this method can be used to override them. A
+   * continuous joint has no position limits (an error is raised).
    *
    * @param name joint name
    * @param lower lower limit
@@ -210,7 +229,7 @@ public:
   void set_velocity_limit(const std::string& name, double limit);
 
   /**
-   * @brief Gets the limits for a given joint.
+   * @brief Gets the limits for a given joint (infinite for a continuous joint).
    *
    * @param name joint name
    * @return pair of (lower, upper) limits
@@ -244,6 +263,13 @@ public:
    * the robot state has changed.
    */
   void update_kinematics();
+
+  /**
+   * @brief If true, \ref update_kinematics also computes the time variation of the jacobians (needed by
+   * \ref frame_jacobian_time_variation and \ref joint_jacobian_time_variation). It is enabled by the dynamics
+   * solver.
+   */
+  bool compute_jacobian_time_variation = false;
 
   /**
    * @brief Compute kinematics hessians
@@ -353,12 +379,12 @@ public:
     /**
      * @brief The joint parent of body A
      */
-    pinocchio::JointIndex parentA;
+    JointIndex parentA;
 
     /**
      * @brief The joint parent of body B
      */
-    pinocchio::JointIndex parentB;
+    JointIndex parentB;
 
     /**
      * @brief Name of the body A
@@ -404,12 +430,12 @@ public:
     /**
      * @brief Parent joint of body A
      */
-    pinocchio::JointIndex parentA;
+    JointIndex parentA;
 
     /**
      * @brief Parent joint of body B
      */
-    pinocchio::JointIndex parentB;
+    JointIndex parentB;
 
     /**
      * @brief Point of object A considered
@@ -447,8 +473,7 @@ public:
    * @param frame the frame for which we want the jacobian
    * @return jacobian (6 x nv matrix), where nv is the size of ``qd``
    */
-  Eigen::MatrixXd frame_jacobian(FrameIndex frame,
-                                 pinocchio::ReferenceFrame ref = pinocchio::ReferenceFrame::LOCAL_WORLD_ALIGNED);
+  Eigen::MatrixXd frame_jacobian(FrameIndex frame, ReferenceFrame ref = LOCAL_WORLD_ALIGNED);
 
   /**
    * @brief Frame jacobian, default reference is LOCAL_WORLD_ALIGNED
@@ -469,8 +494,7 @@ public:
    * @param reference the reference frame
    * @return jacobian time variation (6 x nv matrix), where nv is the size of ``qd``
    */
-  Eigen::MatrixXd frame_jacobian_time_variation(
-      FrameIndex frame, pinocchio::ReferenceFrame ref = pinocchio::ReferenceFrame::LOCAL_WORLD_ALIGNED);
+  Eigen::MatrixXd frame_jacobian_time_variation(FrameIndex frame, ReferenceFrame ref = LOCAL_WORLD_ALIGNED);
 
   /**
    * @brief Jacobian time variation \f$\dot J\f$, default reference is LOCAL_WORLD_ALIGNED
@@ -493,8 +517,7 @@ public:
    * @return jacobian (6xn matrix)
    * @pyignore
    */
-  Eigen::MatrixXd joint_jacobian(pinocchio::JointIndex joint,
-                                 pinocchio::ReferenceFrame ref = pinocchio::ReferenceFrame::LOCAL_WORLD_ALIGNED);
+  Eigen::MatrixXd joint_jacobian(JointIndex joint, ReferenceFrame ref = LOCAL_WORLD_ALIGNED);
 
   /**
    * @brief Joint jacobian, default reference is LOCAL_WORLD_ALIGNED
@@ -515,8 +538,7 @@ public:
    * @param ref the reference frame
    * @return jacobian time variation (6xn matrix)
    */
-  Eigen::MatrixXd joint_jacobian_time_variation(
-      pinocchio::JointIndex joint, pinocchio::ReferenceFrame ref = pinocchio::ReferenceFrame::LOCAL_WORLD_ALIGNED);
+  Eigen::MatrixXd joint_jacobian_time_variation(JointIndex joint, ReferenceFrame ref = LOCAL_WORLD_ALIGNED);
 
   /**
    * @brief Joint jacobian time variation \f$\dot J\f$, default reference is LOCAL_WORLD_ALIGNED
@@ -552,6 +574,97 @@ public:
    * @return relative position jacobian of b expressed in a (3 x n matrix)
    */
   Eigen::MatrixXd relative_position_jacobian(const std::string& frame_a, const std::string& frame_b);
+
+  /**
+   * @brief Degrees of freedom (columns in the velocity space, sorted) a joint depends on: the ones of the joints
+   * between the root and this joint. Jacobians of frames attached to this joint are zero outside of these columns.
+   * @param joint joint index
+   * @return columns
+   */
+  const std::vector<int>& joint_support(JointIndex joint);
+
+  /**
+   * @brief Degrees of freedom (columns in the velocity space, sorted) a frame depends on, see \ref joint_support
+   * @param frame frame index
+   * @return columns
+   */
+  const std::vector<int>& frame_support(FrameIndex frame);
+
+  /**
+   * @brief Sorted union of two supports (see \ref joint_support)
+   * @param a first support
+   * @param b second support
+   * @param result union
+   */
+  static void merge_supports(const std::vector<int>& a, const std::vector<int>& b, std::vector<int>& result);
+
+  /**
+   * @brief Jacobian of a point rigidly attached to a joint, restricted to some columns (compact Jacobian): the k-th
+   * column of J is the column columns[k] of the full Jacobian. The columns can be any (sorted) superset of the joint
+   * support (see \ref joint_support), the Jacobian being zero for the other columns.
+   *
+   * The Jacobian is computed from the joint Jacobians computed by \ref update_kinematics, which should be called
+   * before if the state has changed.
+   * @param joint joint the point is attached to
+   * @param T_world_point placement of the point (its frame is used for the LOCAL reference)
+   * @param ref reference frame of the Jacobian
+   * @param columns columns to compute (sorted)
+   * @param J output compact Jacobian (6 x columns.size())
+   */
+  void compact_jacobian(JointIndex joint, const Eigen::Affine3d& T_world_point, ReferenceFrame ref,
+                        const std::vector<int>& columns, Eigen::MatrixXd& J);
+
+  /**
+   * @brief Compact frame Jacobian, see \ref compact_jacobian
+   * @param frame frame index
+   * @param ref reference frame of the Jacobian
+   * @param columns columns to compute (sorted), a superset of the frame support
+   * @param J output compact Jacobian (6 x columns.size())
+   */
+  void compact_frame_jacobian(FrameIndex frame, ReferenceFrame ref, const std::vector<int>& columns,
+                              Eigen::MatrixXd& J);
+
+  /**
+   * @brief Time variation of a compact Jacobian (see \ref compact_jacobian), computed from the joint Jacobians time
+   * variations (requires \ref compute_jacobian_time_variation, see \ref update_kinematics)
+   * @param joint joint the point is attached to
+   * @param T_world_point placement of the point (its frame is used for the LOCAL reference)
+   * @param ref reference frame of the Jacobian
+   * @param columns columns to compute (sorted)
+   * @param dJ output compact Jacobian time variation (6 x columns.size())
+   */
+  void compact_jacobian_time_variation(JointIndex joint, const Eigen::Affine3d& T_world_point, ReferenceFrame ref,
+                                       const std::vector<int>& columns, Eigen::MatrixXd& dJ);
+
+  /**
+   * @brief Compact frame Jacobian time variation, see \ref compact_jacobian_time_variation
+   * @param frame frame index
+   * @param ref reference frame of the Jacobian
+   * @param columns columns to compute (sorted), a superset of the frame support
+   * @param dJ output compact Jacobian time variation (6 x columns.size())
+   */
+  void compact_frame_jacobian_time_variation(FrameIndex frame, ReferenceFrame ref, const std::vector<int>& columns,
+                                             Eigen::MatrixXd& dJ);
+
+  /**
+   * @brief Compact frame Jacobian, see \ref compact_jacobian
+   * @param frame frame name
+   * @param reference reference frame ("local", "world" or "local_world_aligned")
+   * @param columns columns to compute (sorted), a superset of the frame support (see \ref frame_support)
+   * @return compact Jacobian (6 x columns.size())
+   */
+  Eigen::MatrixXd compact_frame_jacobian(const std::string& frame, const std::string& reference,
+                                         const std::vector<int>& columns);
+
+  /**
+   * @brief Compact frame Jacobian time variation, see \ref compact_jacobian_time_variation
+   * @param frame frame name
+   * @param reference reference frame ("local", "world" or "local_world_aligned")
+   * @param columns columns to compute (sorted), a superset of the frame support (see \ref frame_support)
+   * @return compact Jacobian time variation (6 x columns.size())
+   */
+  Eigen::MatrixXd compact_frame_jacobian_time_variation(const std::string& frame, const std::string& reference,
+                                                        const std::vector<int>& columns);
 
   /**
    * @brief Jacobian of the CoM position expressed in the world
@@ -671,7 +784,8 @@ public:
   double total_mass();
 
   /**
-   * @brief Adds some noise to the configuration
+   * @brief Adds some noise to the configuration (in the direction of a random configuration), except for the floating
+   * base. For a continuous joint, the noise is added to its angle
    */
   void add_q_noise(double noise);
 
@@ -681,29 +795,48 @@ public:
   std::string model_directory;
 
   /**
-   * @brief Pinocchio model
+   * @brief Robot model (kinematic tree, inertias, frames and limits)
    */
-  pinocchio::Model model;
+  Model model;
 
   /**
-   * @brief Pinocchio collision model
+   * @brief Collision geometries
    */
-  pinocchio::GeometryModel collision_model;
+  GeometryModel collision_model;
 
   /**
-   * @brief Pinocchio visual model
+   * @brief Visual geometries
    */
-  pinocchio::GeometryModel visual_model;
+  GeometryModel visual_model;
 
   /**
-   * @brief Pinocchio model data
+   * @brief Quantities computed by the rigid body algorithms
    */
-  pinocchio::Data* data;
+  Data* data;
+
+  /**
+   * @brief Placements of the visual geometries in the world for a given configuration (the robot state is not
+   * changed)
+   * @param q configuration
+   */
+  std::vector<Eigen::Affine3d> visual_placements(const Eigen::VectorXd& q);
+
+  /**
+   * @brief Placements of the collision geometries in the world for a given configuration (the robot state is not
+   * changed)
+   * @param q configuration
+   */
+  std::vector<Eigen::Affine3d> collision_placements(const Eigen::VectorXd& q);
 
 protected:
   /**
-   * @brief Free flyer joint
+   * @brief Cache for \ref joint_support (computed on first use)
    */
-  pinocchio::JointModelFreeFlyer root_joint;
+  std::vector<std::vector<int>> joint_supports;
+
+  /**
+   * @brief All the columns of a Jacobian (0, 1, ..., nv-1)
+   */
+  std::vector<int> all_columns;
 };
 }  // namespace placo::model

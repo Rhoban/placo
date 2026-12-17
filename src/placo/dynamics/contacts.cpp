@@ -47,7 +47,7 @@ PointContact::PointContact(PositionTask& position_task, bool unilateral)
 
 void PointContact::update()
 {
-  J = position_task->A;
+  J = position_task->dense_A();
 
   if (J.rows() != 3)
   {
@@ -97,9 +97,9 @@ void Contact6D::update()
 {
   J = Eigen::MatrixXd::Zero(6, solver->N);
   J.block(0, 0, 3, solver->N) =
-      solver->robot.frame_jacobian(position_task->frame_index, pinocchio::LOCAL).block(0, 0, 3, solver->N);
+      solver->robot.frame_jacobian(position_task->frame_index, placo::model::LOCAL).block(0, 0, 3, solver->N);
   J.block(3, 0, 3, solver->N) =
-      solver->robot.frame_jacobian(orientation_task->frame_index, pinocchio::LOCAL).block(3, 0, 3, solver->N);
+      solver->robot.frame_jacobian(orientation_task->frame_index, placo::model::LOCAL).block(3, 0, 3, solver->N);
 }
 
 void Contact6D::add_constraints(Problem& problem)
@@ -162,8 +162,9 @@ LineContact::LineContact(FrameTask& frame_task, bool unilateral)
 void LineContact::update()
 {
   J = Eigen::MatrixXd::Zero(5, solver->N);
-  J.block(0, 0, 3, solver->N) = solver->robot.frame_jacobian(position_task->frame_index, pinocchio::LOCAL_WORLD_ALIGNED)
-                                    .block(0, 0, 3, solver->N);
+  J.block(0, 0, 3, solver->N) =
+      solver->robot.frame_jacobian(position_task->frame_index, placo::model::LOCAL_WORLD_ALIGNED)
+          .block(0, 0, 3, solver->N);
 
   if (orientation_task->A.rows() != 2)
   {
@@ -171,7 +172,7 @@ void LineContact::update()
                            "(you should have a yz mask on the orientation)");
   }
 
-  J.block(3, 0, 2, solver->N) = orientation_task->A;
+  J.block(3, 0, 2, solver->N) = orientation_task->dense_A();
 }
 
 void LineContact::add_constraints(Problem& problem)
@@ -227,7 +228,7 @@ Eigen::Vector3d LineContact::zmp()
 }
 
 ExternalWrenchContact::ExternalWrenchContact(model::RobotWrapper::FrameIndex frame_index,
-                                             pinocchio::ReferenceFrame reference)
+                                             placo::model::ReferenceFrame reference)
   : frame_index(frame_index), reference(reference)
 {
 }
@@ -259,7 +260,7 @@ TaskContact::TaskContact(Task& task)
 
 void TaskContact::update()
 {
-  J = task->A;
+  J = task->dense_A();
 }
 
 }  // namespace placo::dynamics

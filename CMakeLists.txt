@@ -1,12 +1,20 @@
 cmake_minimum_required(VERSION 3.10)
 project(placo)
 
-find_package(Threads)
-set(COAL_DISABLE_HPP_FCL_WARNINGS TRUE)
-find_package(pinocchio REQUIRED)
-find_package(eiquadprog REQUIRED)
-find_package(eigenpy REQUIRED)
-find_package(jsoncpp REQUIRED)
+option(PLACO_BUILD_PYTHON "Build the Python bindings (placo module, stubs and placo_utils)" ON)
+
+find_package(coal REQUIRED)
+
+# tinyxml2: its CMake package, or pkg-config (some distributions, e.g. Ubuntu 22.04's libtinyxml2-dev, don't provide
+# the CMake package)
+find_package(tinyxml2 CONFIG QUIET)
+if (TARGET tinyxml2::tinyxml2)
+  set(PLACO_TINYXML2_TARGET tinyxml2::tinyxml2)
+else()
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(TINYXML2 REQUIRED IMPORTED_TARGET tinyxml2)
+  set(PLACO_TINYXML2_TARGET PkgConfig::TINYXML2)
+endif()
 
 # Enable C++17
 set(CMAKE_CXX_STANDARD 17)
@@ -16,10 +24,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Maybe this should not be done globally but only for placo's targets
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC")
 
-if (NOT PYTHON_SITELIB)
-set(PYTHON_SITELIB "lib")
-endif()
-
 if ("${CMAKE_LIBRARY_OUTPUT_DIRECTORY}" STREQUAL "")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR})
 endif()
@@ -28,8 +32,15 @@ endif()
 find_package (Eigen3 REQUIRED NO_MODULE)
 
 add_library(libplaco SHARED
-    # Wrappers
+    # Robot model
     src/placo/model/robot_wrapper.cpp
+    src/placo/model/spatial.cpp
+    src/placo/model/joint.cpp
+    src/placo/model/model.cpp
+    src/placo/model/algorithms.cpp
+    src/placo/model/geometry.cpp
+    src/placo/model/urdf.cpp
+    src/placo/model/mjcf.cpp
 
     # Humanoid
     src/placo/humanoid/humanoid_robot.cpp
@@ -67,6 +78,7 @@ add_library(libplaco SHARED
     src/placo/problem/constraint.cpp
     src/placo/problem/polygon_constraint.cpp
     src/placo/problem/sparsity.cpp
+    src/placo/problem/sparse_elimination.cpp
 
     # Kinematics QP solver
     src/placo/kinematics/kinematics_solver.cpp
@@ -111,26 +123,36 @@ add_library(libplaco SHARED
     src/placo/dynamics/dynamics_solver.cpp
     src/placo/dynamics/constraint.cpp
     src/placo/dynamics/avoid_self_collisions_constraint.cpp
-
-    ${PROTO_SRCS}
-    ${PROTO_HDRS}  
 )
+
+add_library(placo::placo ALIAS libplaco)
+set_target_properties(libplaco PROPERTIES EXPORT_NAME placo)
+
+# The headers need C++17, which consumers of the target must also use
+target_compile_features(libplaco PUBLIC cxx_std_17)
 
 target_include_directories(libplaco PUBLIC 
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src> 
-  ${PROTOBUF_INCLUDE_DIRS}
-  ${CMAKE_CURRENT_BINARY_DIR})
+  $<INSTALL_INTERFACE:include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>)
 
-target_link_libraries(libplaco PUBLIC
+# qpmad QP solver (header-only, vendored, see thirdparty/qpmad/README.md). It is installed under include/placo so
+# that it cannot overwrite another qpmad installed in the same prefix
+target_include_directories(libplaco SYSTEM PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/qpmad/include>
+  $<INSTALL_INTERFACE:include/placo/thirdparty>)
+
+# nlohmann/json (header-only, vendored, see thirdparty/nlohmann_json/README.md), used by the sources only
+target_include_directories(libplaco SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/nlohmann_json/include)
+
+# Must be kept in line with the dependencies found in cmake/placoConfig.cmake.in. Only Eigen is used by the headers
+target_link_libraries(libplaco
+  PUBLIC
     Eigen3::Eigen
-    Threads::Threads
-    pinocchio::pinocchio
-    eiquadprog::eiquadprog
-    jsoncpp_lib
-    ${PROTOBUF_LIBRARIES}
-  ${PROTOBUF_LIBRARIES}
+  PRIVATE
+    coal::coal
+    ${PLACO_TINYXML2_TARGET}
 )
-target_compile_definitions(libplaco PUBLIC)
 
 if(TARGET rhoban_utils)
   message("Placo: Rhoban utils is present, enabling it")
@@ -138,7 +160,39 @@ if(TARGET rhoban_utils)
   target_link_libraries(libplaco PUBLIC rhoban_utils)
 endif ()
 
+if (APPLE)
+set_target_properties(libplaco PROPERTIES INSTALL_RPATH "@loader_path")
+else()
+set_target_properties(libplaco PROPERTIES INSTALL_RPATH "\$ORIGIN")
+endif()
+
+install(DIRECTORY src/placo DESTINATION include FILES_MATCHING PATTERN "*.h")
+install(DIRECTORY thirdparty/qpmad/include/qpmad DESTINATION include/placo/thirdparty)
+install(FILES thirdparty/qpmad/LICENSE thirdparty/qpmad/NOTICE DESTINATION include/placo/thirdparty/qpmad)
+
+# A rhoban_utils built in the same tree (e.g. a Rhoban workspace) is in no export set, so libplaco can't be exported
+# with it: the library is then installed without the CMake package
+if (TARGET rhoban_utils)
+  install(TARGETS libplaco DESTINATION lib)
+else()
+  include(CMakePackageConfigHelpers)
+
+  install(TARGETS libplaco EXPORT placoTargets DESTINATION lib)
+  install(EXPORT placoTargets NAMESPACE placo:: DESTINATION lib/cmake/placo)
+  configure_package_config_file(cmake/placoConfig.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/placoConfig.cmake
+    INSTALL_DESTINATION lib/cmake/placo)
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/placoConfig.cmake DESTINATION lib/cmake/placo)
+endif()
+
+if (PLACO_BUILD_PYTHON)
 set(CMAKE_SHARED_MODULE_PREFIX "")
+
+find_package(eigenpy REQUIRED)
+
+# After eigenpy, whose CMake modules set it to the Python site-packages directory
+if (NOT PYTHON_SITELIB)
+set(PYTHON_SITELIB "lib")
+endif()
 
 find_package(Python3 REQUIRED)
 find_package(Boost COMPONENTS python REQUIRED)
@@ -162,6 +216,17 @@ target_compile_definitions(placo PUBLIC -DBOOST_DISABLE_PRAGMA_MESSAGE)
 target_link_libraries(placo ${Boost_LIBRARIES} ${PYTHON_LIBRARIES} libplaco eigenpy::eigenpy)
 target_include_directories(placo PRIVATE ${PYTHON_INCLUDE_DIRS})
 
+# The numpy headers must be the ones of the numpy used at runtime (the Python include directory can contain the
+# headers of another numpy, e.g. the system one, with a different ABI)
+execute_process(
+    COMMAND ${Python_EXECUTABLE} -c "import numpy; print(numpy.get_include())"
+    OUTPUT_VARIABLE NUMPY_INCLUDE_DIR
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE NUMPY_INCLUDE_RESULT)
+if (NUMPY_INCLUDE_RESULT EQUAL 0)
+  target_include_directories(placo BEFORE PRIVATE ${NUMPY_INCLUDE_DIR})
+endif()
+
 add_custom_command(
     TARGET placo POST_BUILD
     COMMAND doxystub
@@ -180,13 +245,11 @@ ADD_CUSTOM_TARGET(placo_utils_files ALL
 
 if (APPLE)
 set_target_properties(placo PROPERTIES INSTALL_RPATH "@loader_path/../..")
-set_target_properties(libplaco PROPERTIES INSTALL_RPATH "@loader_path")
 else()
 set_target_properties(placo PROPERTIES INSTALL_RPATH "\$ORIGIN/../..")
-set_target_properties(libplaco PROPERTIES INSTALL_RPATH "\$ORIGIN")
 endif()
 
-install(TARGETS libplaco DESTINATION lib)
 install(TARGETS placo DESTINATION ${PYTHON_SITELIB})
 install(FILES ${CMAKE_BINARY_DIR}/${PYTHON_SITELIB}/placo.pyi DESTINATION ${PYTHON_SITELIB})
 install(DIRECTORY ${CMAKE_BINARY_DIR}/${PYTHON_SITELIB}/placo_utils DESTINATION ${PYTHON_SITELIB})
+endif()
