@@ -3,7 +3,7 @@
 #include "placo/model/urdf.h"
 #include "placo/model/mjcf.h"
 #include "placo/tools/utils.h"
-#include <json/json.h>
+#include <nlohmann/json.hpp>
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
@@ -344,9 +344,6 @@ RobotWrapper::State RobotWrapper::neutral_state()
 
 void RobotWrapper::load_collision_pairs(const std::string& filename)
 {
-  // Reading collision pairs
-  Json::Value collisions;
-
   // Building a look-up to find geometry objects by name
   std::map<std::string, std::vector<size_t>> name_to_objects;
   for (size_t k = 0; k < collision_model.objects.size(); k++)
@@ -362,26 +359,40 @@ void RobotWrapper::load_collision_pairs(const std::string& filename)
   {
     throw std::runtime_error("Can't load collision pairs");
   }
-  f >> collisions;
 
-  for (size_t k = 0; k < collisions.size(); k++)
+  // Reading collision pairs
+  nlohmann::json collisions;
+  try
   {
-    Json::Value& entry = collisions[(int)k];
-    if (entry.size() == 2)
+    collisions = nlohmann::json::parse(f);
+  }
+  catch (const nlohmann::json::parse_error& e)
+  {
+    throw std::runtime_error("Can't parse collision pairs file " + filename + ": " + e.what());
+  }
+
+  if (!collisions.is_array())
+  {
+    throw std::runtime_error("Collision pairs should be an array of pairs");
+  }
+
+  for (const nlohmann::json& entry : collisions)
+  {
+    if (entry.is_array() && entry.size() == 2)
     {
-      if (entry[0].isInt() && entry[1].isInt())
+      if (entry[0].is_number_integer() && entry[1].is_number_integer())
       {
         // Entries can be raw pair offset e.g [34, 22]
-        size_t k1 = entry[0].asInt();
-        size_t k2 = entry[1].asInt();
+        int k1 = entry[0].get<int>();
+        int k2 = entry[1].get<int>();
 
         collision_model.add_collision_pair(k1, k2);
       }
-      else if (entry[0].isString() && entry[1].isString())
+      else if (entry[0].is_string() && entry[1].is_string())
       {
         // Entries can be link string names e.g ["trunk", "arm"]
-        std::string obj1 = entry[0].asString();
-        std::string obj2 = entry[1].asString();
+        std::string obj1 = entry[0].get<std::string>();
+        std::string obj2 = entry[1].get<std::string>();
 
         if (!name_to_objects.count(obj1) || !name_to_objects.count(obj2))
         {
