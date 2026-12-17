@@ -29,7 +29,11 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_INSTALL_L
 endif()
 
 
-find_package (Eigen3 3 REQUIRED NO_MODULE)
+# Eigen 3.4 or later, Eigen 5 included: no version is given to find_package, which would require the same major version
+find_package (Eigen3 REQUIRED NO_MODULE)
+if (Eigen3_VERSION VERSION_LESS 3.4)
+  message(FATAL_ERROR "PlaCo requires Eigen 3.4 or later (found ${Eigen3_VERSION})")
+endif()
 
 add_library(libplaco SHARED
     # Robot model
